@@ -157,7 +157,7 @@ func getUserIndex(listToSearchFrom list.Model, user types.UserInfo) int {
 }
 
 func sendMessage(m *Model) (Model, tea.Cmd) {
-	userMsg := m.Input.Value()
+	userMsg := strings.TrimSpace(m.Input.Value())
 	m.Input.Reset()
 	peerInfo := getMessageParams(m)
 	if m.Drafts != nil {
@@ -175,6 +175,9 @@ func sendMessage(m *Model) (Model, tea.Cmd) {
 	var isFile bool
 	if m.SelectedFile != "" {
 		isFile = true
+	}
+	if userMsg == "" && !isFile {
+		return *m, nil
 	}
 	var filepath string
 	if isFile {

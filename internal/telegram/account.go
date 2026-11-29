@@ -113,7 +113,7 @@ func SaveAccountMetadata(account string, info types.AccountsOnDeviceInfo) error 
 		return err
 	}
 	accDir := filepath.Join(userHomeDir, ".cligram", account)
-	if err := os.MkdirAll(accDir, 0700); err != nil {
+	if err := os.MkdirAll(accDir, 0o700); err != nil {
 		return err
 	}
 	metaPath := filepath.Join(accDir, "account.json")
@@ -121,7 +121,7 @@ func SaveAccountMetadata(account string, info types.AccountsOnDeviceInfo) error 
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(metaPath, data, 0600)
+	return os.WriteFile(metaPath, data, 0o600)
 }
 
 func LoadAccountMetadata(account string) (*types.AccountsOnDeviceInfo, error) {
@@ -210,7 +210,6 @@ func GetAccountDirsOnThisDevice(telegramAPIID, telegramAPIHash string) []types.A
 					clientCancel()
 					return nil
 				})
-
 				if err != nil {
 					slog.Debug("client run finished for account discovery", "path", d.Name, "error", err)
 				}

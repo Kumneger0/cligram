@@ -69,7 +69,7 @@ func SaveConfig(cfg CliGramConfig) error {
 	}
 
 	configDir := filepath.Join(userHomeDir, ".cligram")
-	if err := os.MkdirAll(configDir, 0700); err != nil {
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		config = cfg
 		loaded = true
 		return err
@@ -81,7 +81,7 @@ func SaveConfig(cfg CliGramConfig) error {
 		return err
 	}
 
-	if err := os.WriteFile(configPath, data, 0600); err != nil {
+	if err := os.WriteFile(configPath, data, 0o600); err != nil {
 		return err
 	}
 

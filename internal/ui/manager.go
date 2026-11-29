@@ -215,6 +215,7 @@ func (m Manager) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	m.Background = bg
 	return m, tea.Batch(fgCmd, bgCmd)
 }
+
 func (m Manager) View() string {
 	if m.State == ModalView {
 		fg := m.Foreground.View()

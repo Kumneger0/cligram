@@ -12,11 +12,11 @@ func TestDeleteAccount(t *testing.T) {
 
 	// Create test account directory
 	accountDir := filepath.Join(tempHome, ".cligram", "test-account")
-	if err := os.MkdirAll(accountDir, 0700); err != nil {
+	if err := os.MkdirAll(accountDir, 0o700); err != nil {
 		t.Fatalf("failed to create test account dir: %v", err)
 	}
 	sessionFile := filepath.Join(accountDir, "session.json")
-	if err := os.WriteFile(sessionFile, []byte("{}"), 0600); err != nil {
+	if err := os.WriteFile(sessionFile, []byte("{}"), 0o600); err != nil {
 		t.Fatalf("failed to create session file: %v", err)
 	}
 

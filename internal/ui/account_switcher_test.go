@@ -497,10 +497,10 @@ func TestAccountSwitcher_SessionRevoked_BannerAndActions(t *testing.T) {
 
 	// Create test account directory for account2
 	account2Dir := filepath.Join(tempHome, ".cligram", "account2")
-	if err := os.MkdirAll(account2Dir, 0700); err != nil {
+	if err := os.MkdirAll(account2Dir, 0o700); err != nil {
 		t.Fatalf("failed to create account2 dir: %v", err)
 	}
-	_ = os.WriteFile(filepath.Join(account2Dir, "session.json"), []byte("{}"), 0600)
+	_ = os.WriteFile(filepath.Join(account2Dir, "session.json"), []byte("{}"), 0o600)
 
 	fg := &Foreground{
 		ModalMode: ModalModeAccountSwitcher,
