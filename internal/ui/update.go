@@ -438,7 +438,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			var updatedConversations []types.FormattedMessage
 			removed := false
 			for _, v := range m.Conversations {
-				if v.ID != msg.RandID {
+				if v.ID != msg.RandID && (msg.RandID == 0 || v.PendingRandID != msg.RandID) {
 					updatedConversations = append(updatedConversations, v)
 				} else {
 					removed = true
@@ -446,22 +446,56 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if removed {
 				m.Conversations = updatedConversations
+				if m.SelectedMessageIndex >= len(m.Conversations) {
+					m.SelectedMessageIndex = len(m.Conversations) - 1
+				}
 				cmds = append(cmds, m.updateConversations())
 			}
 
 			m.Alert = m.Alert.WithAllowEscToClose().WithPosition(bubbleup.TopLeftPosition)
 			alertCmd := m.Alert.NewAlertCmd(bubbleup.ErrorKey, msg.Err.Error())
 			cmds = append(cmds, alertCmd)
-		} else if msg.Response != nil && msg.Response.MessageID != nil {
-			found := false
+		} else if msg.Response != nil && (msg.Response.MessageID != nil || msg.Response.Message != nil) {
+			var serverID int
+			if msg.Response.MessageID != nil {
+				serverID = *msg.Response.MessageID
+			} else if msg.Response.Message != nil {
+				serverID = msg.Response.Message.ID
+			}
+
+			matchIdx := -1
 			for i, conv := range m.Conversations {
-				if conv.ID == msg.RandID {
-					m.Conversations[i].ID = *msg.Response.MessageID
-					found = true
+				if conv.ID == msg.RandID || (msg.RandID != 0 && conv.PendingRandID == msg.RandID) {
+					matchIdx = i
 					break
 				}
 			}
-			if found {
+			if matchIdx == -1 && serverID != 0 {
+				for i, conv := range m.Conversations {
+					if conv.ID == serverID {
+						matchIdx = i
+						break
+					}
+				}
+			}
+			if matchIdx != -1 {
+				if msg.Response.Message != nil {
+					currentPeerID := m.CurrentPeerID()
+					chatType, userInfo, channelOrGroupInfo := m.resolvePeerForMessage(currentPeerID)
+					formatted := getFormattedMessageFunc(GetFormattedMessageArg{
+						ChatType:           chatType,
+						ChannelOrGroupInfo: channelOrGroupInfo,
+						UserInfo:           userInfo,
+						Message:            msg.Response.Message,
+					})
+					if serverID != 0 {
+						formatted.ID = serverID
+					}
+					m.Conversations[matchIdx] = mergeServerMessage(m.Conversations[matchIdx], formatted)
+				} else if serverID != 0 {
+					m.Conversations[matchIdx].ID = serverID
+					m.Conversations[matchIdx].PendingRandID = 0
+				}
 				cmds = append(cmds, m.updateConversations())
 				m.viewport.GotoBottom()
 			}
@@ -1065,12 +1099,7 @@ func (m Model) handleReadHistoryOutbox(msg types.ReadHistoryOutboxNotification) 
 	return m, nil
 }
 
-func (m Model) handleNewMessage(msg types.NewMessageNotification) (tea.Model, tea.Cmd) {
-	peerID := msg.FromID
-	if msg.PeerID != "" {
-		peerID = msg.PeerID
-	}
-
+func (m *Model) resolvePeerForMessage(peerID string) (types.ChatType, *types.UserInfo, *types.ChannelInfo) {
 	var userInfo *types.UserInfo
 	for _, v := range slices.Concat(m.Users.Items(), m.Bots.Items()) {
 		if user, ok := v.(types.UserInfo); ok && user.PeerID == peerID {
@@ -1089,16 +1118,93 @@ func (m Model) handleNewMessage(msg types.NewMessageNotification) (tea.Model, te
 		}
 	}
 
-	if userInfo == nil && m.SelectedUser.PeerID == peerID {
-		userInfo = &m.SelectedUser
+	if userInfo == nil && m.SelectedUser.PeerID == peerID && peerID != "" {
+		u := m.SelectedUser
+		userInfo = &u
 	}
-	if channelOrGroupInfo == nil {
+	if channelOrGroupInfo == nil && peerID != "" {
 		if m.SelectedChannel.ID == peerID {
-			channelOrGroupInfo = &m.SelectedChannel
+			ch := m.SelectedChannel
+			channelOrGroupInfo = &ch
 		} else if m.SelectedGroup.ID == peerID {
-			channelOrGroupInfo = &m.SelectedGroup
+			gr := m.SelectedGroup
+			channelOrGroupInfo = &gr
 		}
 	}
+
+	var chatType types.ChatType
+	if channelOrGroupInfo != nil {
+		if channelOrGroupInfo.IsBroadcast {
+			chatType = types.ChannelChat
+		} else {
+			chatType = types.GroupChat
+		}
+	} else if userInfo != nil {
+		if userInfo.IsBot {
+			chatType = types.BotChat
+		} else {
+			chatType = types.UserChat
+		}
+	} else {
+		chatType = types.UserChat
+	}
+
+	return chatType, userInfo, channelOrGroupInfo
+}
+
+func mergeServerMessage(existing, server types.FormattedMessage) types.FormattedMessage {
+	merged := server
+	merged.PendingRandID = 0
+	if merged.ID == 0 {
+		merged.ID = existing.ID
+	}
+	if merged.PeerID == nil {
+		merged.PeerID = existing.PeerID
+	}
+	if merged.ReplyTo == nil {
+		merged.ReplyTo = existing.ReplyTo
+	}
+	if merged.Date.IsZero() {
+		merged.Date = existing.Date
+	}
+	if existing.MediaAttachment != nil && existing.MediaAttachment.LocalPath != "" && merged.MediaAttachment != nil {
+		merged.MediaAttachment.LocalPath = existing.MediaAttachment.LocalPath
+		merged.MediaAttachment.Status = existing.MediaAttachment.Status
+	}
+	return merged
+}
+
+func findPendingOutgoingMatchIndex(conversations []types.FormattedMessage, incoming types.FormattedMessage) int {
+	firstMatch := -1
+	for i, c := range conversations {
+		if c.PendingRandID == 0 || !c.IsFromMe {
+			continue
+		}
+		if c.Content != incoming.Content {
+			continue
+		}
+		if (c.MediaAttachment != nil) != (incoming.MediaAttachment != nil) {
+			continue
+		}
+		if c.MediaAttachment != nil && incoming.MediaAttachment != nil &&
+			c.MediaAttachment.FileName != "" &&
+			c.MediaAttachment.FileName == incoming.MediaAttachment.FileName {
+			return i
+		}
+		if firstMatch == -1 {
+			firstMatch = i
+		}
+	}
+	return firstMatch
+}
+
+func (m Model) handleNewMessage(msg types.NewMessageNotification) (tea.Model, tea.Cmd) {
+	peerID := msg.FromID
+	if msg.PeerID != "" {
+		peerID = msg.PeerID
+	}
+
+	chatType, userInfo, channelOrGroupInfo := m.resolvePeerForMessage(peerID)
 
 	if userInfo != nil && msg.Message != nil {
 		m.sendNewMessageNotification(*userInfo, msg.Message)
@@ -1160,23 +1266,6 @@ func (m Model) handleNewMessage(msg types.NewMessageNotification) (tea.Model, te
 	}
 
 	// Message belongs to currently open chat!
-	var chatType types.ChatType
-	if channelOrGroupInfo != nil {
-		if channelOrGroupInfo.IsBroadcast {
-			chatType = types.ChannelChat
-		} else {
-			chatType = types.GroupChat
-		}
-	} else if userInfo != nil {
-		if userInfo.IsBot {
-			chatType = types.BotChat
-		} else {
-			chatType = types.UserChat
-		}
-	} else {
-		chatType = types.UserChat
-	}
-
 	var markReadCmd tea.Cmd
 	cligramConfig := config.GetConfig()
 	if !isOut && cligramConfig.Chat.ReadReceiptMode != nil && *cligramConfig.Chat.ReadReceiptMode == "instant" {
@@ -1196,30 +1285,51 @@ func (m Model) handleNewMessage(msg types.NewMessageNotification) (tea.Model, te
 		m.SelectedUser.UnreadCount++
 	}
 
+	msgID := msg.ID
+	if msgID == 0 && msg.Message != nil {
+		msgID = msg.Message.ID
+	}
+
+	var formattedMessage types.FormattedMessage
+	hasFormatted := false
+	if msg.Formatted != nil {
+		formattedMessage = *msg.Formatted
+		hasFormatted = true
+	} else if msg.Message != nil {
+		formattedMessage = getFormattedMessageFunc(GetFormattedMessageArg{
+			ChatType:           chatType,
+			ChannelOrGroupInfo: channelOrGroupInfo,
+			UserInfo:           userInfo,
+			Message:            msg.Message,
+		})
+		hasFormatted = true
+	}
+	if hasFormatted {
+		formattedMessage.PeerID = &peerID
+	}
+
 	// Check if this message was already added (e.g. optimistic send or duplicate update)
 	alreadyPresent := false
 	for i, c := range m.Conversations {
-		if c.ID == msg.ID || (msg.Message != nil && msg.Message.Out && c.IsFromMe && c.Content == msg.Message.Message) {
-			m.Conversations[i].ID = msg.ID
+		if msgID != 0 && c.ID == msgID {
+			if hasFormatted {
+				m.Conversations[i] = mergeServerMessage(c, formattedMessage)
+			} else {
+				m.Conversations[i].PendingRandID = 0
+			}
 			alreadyPresent = true
 			break
 		}
 	}
 
-	if !alreadyPresent {
-		var formattedMessage types.FormattedMessage
-		if msg.Formatted != nil {
-			formattedMessage = *msg.Formatted
-		} else if msg.Message != nil {
-			formattedMessage = getFormattedMessageFunc(GetFormattedMessageArg{
-				ChatType:           chatType,
-				ChannelOrGroupInfo: channelOrGroupInfo,
-				UserInfo:           userInfo,
-				Message:            msg.Message,
-			})
+	if !alreadyPresent && isOut && hasFormatted {
+		if pendingIdx := findPendingOutgoingMatchIndex(m.Conversations, formattedMessage); pendingIdx != -1 {
+			m.Conversations[pendingIdx] = mergeServerMessage(m.Conversations[pendingIdx], formattedMessage)
+			alreadyPresent = true
 		}
-		formattedMessage.PeerID = &peerID
+	}
 
+	if !alreadyPresent {
 		m.Conversations = append(m.Conversations, formattedMessage)
 		if len(m.Conversations) > 250 {
 			m.Conversations = m.Conversations[len(m.Conversations)-250:]
@@ -1257,41 +1367,7 @@ func (m Model) handleEditMessage(msg types.EditMessageNotification) (tea.Model, 
 	}
 
 	if msg.Message != nil {
-		var userInfo *types.UserInfo
-		for _, v := range slices.Concat(m.Users.Items(), m.Bots.Items()) {
-			if user, ok := v.(types.UserInfo); ok && user.PeerID == currentPeerID {
-				userInfo = &user
-				break
-			}
-		}
-
-		var channelOrGroupInfo *types.ChannelInfo
-		if userInfo == nil {
-			for _, v := range slices.Concat(m.Channels.Items(), m.Groups.Items()) {
-				if cg, ok := v.(types.ChannelInfo); ok && cg.ID == currentPeerID {
-					channelOrGroupInfo = &cg
-					break
-				}
-			}
-		}
-
-		var chatType types.ChatType
-		if channelOrGroupInfo != nil {
-			if channelOrGroupInfo.IsBroadcast {
-				chatType = types.ChannelChat
-			} else {
-				chatType = types.GroupChat
-			}
-		} else if userInfo != nil {
-			if userInfo.IsBot {
-				chatType = types.BotChat
-			} else {
-				chatType = types.UserChat
-			}
-		} else {
-			chatType = types.UserChat
-		}
-
+		chatType, userInfo, channelOrGroupInfo := m.resolvePeerForMessage(currentPeerID)
 		formatted := getFormattedMessageFunc(GetFormattedMessageArg{
 			ChatType:           chatType,
 			ChannelOrGroupInfo: channelOrGroupInfo,
@@ -1302,7 +1378,7 @@ func (m Model) handleEditMessage(msg types.EditMessageNotification) (tea.Model, 
 		editDate := msg.EditDate
 		formatted.EditDate = &editDate
 		formatted.PeerID = m.Conversations[foundIdx].PeerID
-		m.Conversations[foundIdx] = formatted
+		m.Conversations[foundIdx] = mergeServerMessage(m.Conversations[foundIdx], formatted)
 	} else {
 		m.Conversations[foundIdx].IsEdited = true
 		editDate := msg.EditDate

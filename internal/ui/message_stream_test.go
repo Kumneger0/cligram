@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,8 @@ import (
 	"github.com/charmbracelet/bubbles/list"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/gotd/td/tg"
+	"github.com/kumneger0/cligram/internal/telegram"
+	"github.com/kumneger0/cligram/internal/telegram/client"
 	"github.com/kumneger0/cligram/internal/telegram/types"
 )
 
@@ -1341,5 +1344,313 @@ func TestGroupMessageStream_SenderAttributionAndCoalescing(t *testing.T) {
 	}
 	if strings.Contains(card1, "Alice Smith") {
 		t.Errorf("coalesced card 1 must suppress redundant sender 'Alice Smith'")
+	}
+}
+
+func TestSendMessage_WithMediaAttachment_DoesNotShowUnsupported(t *testing.T) {
+	setupTestConfig(t)
+
+	oldCligram := telegram.Cligram
+	telegram.Cligram = &client.Client{}
+	defer func() { telegram.Cligram = oldCligram }()
+
+	tmpFile, err := os.CreateTemp("", "photo_*.png")
+	if err != nil {
+		t.Fatalf("failed to create temp file: %v", err)
+	}
+	defer os.Remove(tmpFile.Name())
+	// Write minimal PNG header + bytes
+	if _, err := tmpFile.Write([]byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")); err != nil {
+		t.Fatalf("failed to write temp file: %v", err)
+	}
+	_ = tmpFile.Close()
+
+	m := newTestModel(80, 24)
+	m.Mode = ModeUsers
+	m.SelectedUser = types.UserInfo{PeerID: "1001", AccessHash: "111", FirstName: "Alice"}
+	m.ActivePeerID = "1001"
+	m.FocusedOn = Input
+	m.SelectedFile = tmpFile.Name()
+	m.Input.SetValue("Look at this image")
+
+	updatedModel, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updatedModel.(Model)
+
+	if len(m.Conversations) != 1 {
+		t.Fatalf("expected 1 conversation message after send, got %d", len(m.Conversations))
+	}
+	sent := m.Conversations[0]
+	if sent.IsUnsupportedMessage {
+		t.Errorf("expected sent media message not to be marked IsUnsupportedMessage=true")
+	}
+	if strings.Contains(sent.Content, "not supported by this Telegram client") {
+		t.Errorf("expected sent media message content not to be unsupported placeholder, got %q", sent.Content)
+	}
+	if sent.Content != "Look at this image" {
+		t.Errorf("expected caption 'Look at this image', got %q", sent.Content)
+	}
+	if sent.MediaAttachment == nil {
+		t.Errorf("expected optimistic MediaAttachment to be populated, got nil")
+	}
+
+	viewportOut := m.renderMessagesViewport(80, 24)
+	if strings.Contains(viewportOut, "not supported by this Telegram client") {
+		t.Errorf("viewport should not render unsupported message text, got:\n%s", viewportOut)
+	}
+
+	// Simulate SendMessageMsg returning server message ID
+	serverMsgID := 555
+	updatedAfterAck, _ := m.Update(types.SendMessageMsg{
+		RandID:   sent.ID,
+		Response: &types.SendMessageResponse{MessageID: &serverMsgID},
+	})
+	m = updatedAfterAck.(Model)
+
+	if m.Conversations[0].ID != serverMsgID {
+		t.Errorf("expected message ID to update to %d, got %d", serverMsgID, m.Conversations[0].ID)
+	}
+	if m.Conversations[0].IsUnsupportedMessage {
+		t.Errorf("expected IsUnsupportedMessage to remain false after SendMessageMsg")
+	}
+	if m.Conversations[0].MediaAttachment == nil {
+		t.Errorf("expected MediaAttachment to remain populated after SendMessageMsg")
+	}
+
+	// Simulate NewMessageNotification arriving for that outgoing media message
+	updatedAfterNotif, _ := m.Update(types.NewMessageNotification{
+		ID:     serverMsgID,
+		PeerID: "1001",
+		FromID: "1001",
+		Message: &tg.Message{
+			ID:      serverMsgID,
+			Out:     true,
+			Message: "Look at this image",
+			Date:    int(time.Now().Unix()),
+			Media: &tg.MessageMediaDocument{
+				Document: &tg.Document{
+					ID:            777,
+					AccessHash:    888,
+					FileReference: []byte("ref"),
+					MimeType:      "image/png",
+					Size:          20,
+					Attributes: []tg.DocumentAttributeClass{
+						&tg.DocumentAttributeFilename{FileName: "photo.png"},
+					},
+				},
+			},
+		},
+	})
+	m = updatedAfterNotif.(Model)
+
+	if len(m.Conversations) != 1 {
+		t.Fatalf("expected 1 message (no duplicate) after NewMessageNotification, got %d", len(m.Conversations))
+	}
+	if m.Conversations[0].MediaAttachment == nil || m.Conversations[0].MediaAttachment.InputLocation == nil {
+		t.Errorf("expected MediaAttachment and InputLocation to be populated after NewMessageNotification")
+	}
+	if m.Conversations[0].MediaAttachment.Status != types.MediaStatusDownloaded || m.Conversations[0].MediaAttachment.LocalPath != tmpFile.Name() {
+		t.Errorf("expected LocalPath %q and Downloaded status to be preserved, got %v / %q",
+			tmpFile.Name(), m.Conversations[0].MediaAttachment.Status, m.Conversations[0].MediaAttachment.LocalPath)
+	}
+}
+
+func TestSendMessage_WithMediaAttachment_RPCMessageAndRaceCases(t *testing.T) {
+	setupTestConfig(t)
+
+	oldCligram := telegram.Cligram
+	telegram.Cligram = &client.Client{}
+	defer func() { telegram.Cligram = oldCligram }()
+
+	tmpFile, err := os.CreateTemp("", "report_*.pdf")
+	if err != nil {
+		t.Fatalf("failed to create temp file: %v", err)
+	}
+	defer os.Remove(tmpFile.Name())
+	if _, err := tmpFile.Write([]byte("%PDF-1.4\n%test\n")); err != nil {
+		t.Fatalf("failed to write temp file: %v", err)
+	}
+	_ = tmpFile.Close()
+
+	// 1. Existing earlier outgoing media message with empty caption must NOT collide with a new empty-caption send.
+	m := newTestModel(80, 24)
+	m.Mode = ModeUsers
+	m.SelectedUser = types.UserInfo{PeerID: "1001", AccessHash: "111", FirstName: "Alice"}
+	m.ActivePeerID = "1001"
+	m.Conversations = []types.FormattedMessage{
+		{
+			ID:       100,
+			Sender:   "You",
+			IsFromMe: true,
+			Content:  "",
+			Date:     time.Now().Add(-time.Minute),
+			MediaAttachment: &types.MediaAttachment{
+				Type:     types.MediaTypeDocument,
+				FileName: "older.pdf",
+				Status:   types.MediaStatusIdle,
+			},
+		},
+	}
+
+	// Send new media WITHOUT caption while focused on Input
+	m.FocusedOn = Input
+	m.SelectedFile = tmpFile.Name()
+	m.Input.SetValue("")
+	updatedModel, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updatedModel.(Model)
+
+	if len(m.Conversations) != 2 {
+		t.Fatalf("expected 2 messages, got %d", len(m.Conversations))
+	}
+	if m.SelectedFile != "uploading..." {
+		t.Errorf("expected SelectedFile to transition to 'uploading...', got %q", m.SelectedFile)
+	}
+	pending := m.Conversations[1]
+	if pending.IsUnsupportedMessage {
+		t.Errorf("expected IsUnsupportedMessage=false for empty-caption media send")
+	}
+	if pending.Content != "" {
+		t.Errorf("expected empty caption, got %q", pending.Content)
+	}
+	if pending.MediaAttachment == nil || pending.MediaAttachment.Type != types.MediaTypeDocument {
+		t.Fatalf("expected optimistic document MediaAttachment, got %+v", pending.MediaAttachment)
+	}
+
+	// Sending a text message while SelectedFile is "uploading..." must succeed without "Invalid file path".
+	m.Input.SetValue("Follow up text")
+	updatedTextModel, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updatedTextModel.(Model)
+	if len(m.Conversations) != 3 {
+		t.Fatalf("expected 3 messages after text send during upload, got %d", len(m.Conversations))
+	}
+	if m.Conversations[2].Content != "Follow up text" || m.Conversations[2].MediaAttachment != nil {
+		t.Errorf("expected text message without attachment, got %+v", m.Conversations[2])
+	}
+
+	// Simulate NewMessageNotification arriving BEFORE SendMessageMsg for the empty-caption media send.
+	serverMediaID := 600
+	updatedRace, _ := m.Update(types.NewMessageNotification{
+		ID:     serverMediaID,
+		PeerID: "1001",
+		FromID: "1001",
+		Message: &tg.Message{
+			ID:      serverMediaID,
+			Out:     true,
+			Message: "",
+			Date:    int(time.Now().Unix()),
+			Media: &tg.MessageMediaDocument{
+				Document: &tg.Document{
+					ID:            901,
+					AccessHash:    902,
+					FileReference: []byte("refpdf"),
+					MimeType:      "application/pdf",
+					Size:          14,
+					Attributes: []tg.DocumentAttributeClass{
+						&tg.DocumentAttributeFilename{FileName: pending.MediaAttachment.FileName},
+					},
+				},
+			},
+		},
+	})
+	m = updatedRace.(Model)
+
+	if len(m.Conversations) != 3 {
+		t.Fatalf("expected 3 messages (no duplicate), got %d", len(m.Conversations))
+	}
+	if m.Conversations[0].ID != 100 {
+		t.Errorf("older confirmed message ID must remain 100, got %d", m.Conversations[0].ID)
+	}
+	if m.Conversations[1].ID != serverMediaID {
+		t.Errorf("pending media message ID must update to %d, got %d", serverMediaID, m.Conversations[1].ID)
+	}
+	if m.Conversations[1].MediaAttachment == nil || m.Conversations[1].MediaAttachment.InputLocation == nil {
+		t.Errorf("expected InputLocation on hydrated media message")
+	}
+	if m.Conversations[1].MediaAttachment.LocalPath != tmpFile.Name() {
+		t.Errorf("expected LocalPath %q preserved, got %q", tmpFile.Name(), m.Conversations[1].MediaAttachment.LocalPath)
+	}
+
+	// Subsequent SendMessageMsg for the media message arrives (with server *tg.Message) -> must not duplicate and must clear "uploading...".
+	updatedAck, _ := m.Update(types.SendMessageMsg{
+		RandID: pending.ID,
+		Response: &types.SendMessageResponse{
+			MessageID: &serverMediaID,
+			Message: &tg.Message{
+				ID:      serverMediaID,
+				Out:     true,
+				Message: "",
+				Date:    int(time.Now().Unix()),
+				Media: &tg.MessageMediaDocument{
+					Document: &tg.Document{
+						ID:            901,
+						AccessHash:    902,
+						FileReference: []byte("refpdf"),
+						MimeType:      "application/pdf",
+						Size:          14,
+						Attributes: []tg.DocumentAttributeClass{
+							&tg.DocumentAttributeFilename{FileName: pending.MediaAttachment.FileName},
+						},
+					},
+				},
+			},
+		},
+	})
+	m = updatedAck.(Model)
+
+	if len(m.Conversations) != 3 {
+		t.Fatalf("expected 3 messages after late SendMessageMsg, got %d", len(m.Conversations))
+	}
+	if m.SelectedFile != "" {
+		t.Errorf("expected SelectedFile to clear after SendMessageMsg, got %q", m.SelectedFile)
+	}
+	viewportOut := m.renderMessagesViewport(80, 24)
+	if strings.Contains(viewportOut, "not supported by this Telegram client") {
+		t.Errorf("viewport must not contain unsupported message text, got:\n%s", viewportOut)
+	}
+	if !strings.Contains(viewportOut, "📄 Document") {
+		t.Errorf("viewport must render document attachment card, got:\n%s", viewportOut)
+	}
+}
+
+func TestSendMessage_WithMediaAttachment_SendErrorRemovesOptimistic(t *testing.T) {
+	setupTestConfig(t)
+
+	oldCligram := telegram.Cligram
+	telegram.Cligram = &client.Client{}
+	defer func() { telegram.Cligram = oldCligram }()
+
+	tmpFile, err := os.CreateTemp("", "fail_*.txt")
+	if err != nil {
+		t.Fatalf("failed to create temp file: %v", err)
+	}
+	defer os.Remove(tmpFile.Name())
+	_, _ = tmpFile.WriteString("hello")
+	_ = tmpFile.Close()
+
+	m := newTestModel(80, 24)
+	m.Mode = ModeGroups
+	m.SelectedGroup = types.ChannelInfo{ID: "2002", AccessHash: "222", ChannelTitle: "Test Group"}
+	m.ActivePeerID = "2002"
+	m.FocusedOn = Input
+	m.SelectedFile = tmpFile.Name()
+	m.Input.SetValue("Should rollback")
+
+	updatedModel, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updatedModel.(Model)
+	if len(m.Conversations) != 1 {
+		t.Fatalf("expected 1 optimistic message, got %d", len(m.Conversations))
+	}
+	randID := m.Conversations[0].ID
+
+	updatedErr, _ := m.Update(types.SendMessageMsg{
+		RandID: randID,
+		Err:    fmt.Errorf("upload failed"),
+	})
+	m = updatedErr.(Model)
+
+	if len(m.Conversations) != 0 {
+		t.Errorf("expected optimistic message to be removed on error, got %d", len(m.Conversations))
+	}
+	if m.SelectedFile != "" {
+		t.Errorf("expected SelectedFile to be cleared on error, got %q", m.SelectedFile)
 	}
 }

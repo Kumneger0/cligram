@@ -1,6 +1,9 @@
 package shared
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -225,5 +228,64 @@ func TestFormatMessage_MusicAudioWithTitleAndPerformer(t *testing.T) {
 	}
 	if formattedMusic.MediaAttachment.Duration != 215 {
 		t.Errorf("expected Duration 215, got %d", formattedMusic.MediaAttachment.Duration)
+	}
+}
+
+func TestBuildLocalMediaAttachment_And_DetectMimeType(t *testing.T) {
+	dir := t.TempDir()
+
+	pngPath := filepath.Join(dir, "screenshot.png")
+	if err := os.WriteFile(pngPath, []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"), 0o600); err != nil {
+		t.Fatalf("failed to write png: %v", err)
+	}
+	pngInfo, err := os.Stat(pngPath)
+	if err != nil {
+		t.Fatalf("stat png: %v", err)
+	}
+	pngAtt := BuildLocalMediaAttachment(pngPath, pngInfo)
+	if pngAtt.Type != types.MediaTypeDocument {
+		t.Errorf("expected MediaTypeDocument for uploaded image file, got %v", pngAtt.Type)
+	}
+	if pngAtt.FileName != "screenshot.png" {
+		t.Errorf("expected FileName 'screenshot.png', got %q", pngAtt.FileName)
+	}
+	if pngAtt.MimeType != "image/png" {
+		t.Errorf("expected MimeType 'image/png', got %q", pngAtt.MimeType)
+	}
+	if pngAtt.FileSize != pngInfo.Size() {
+		t.Errorf("expected FileSize %d, got %d", pngInfo.Size(), pngAtt.FileSize)
+	}
+	if pngAtt.Status != types.MediaStatusDownloaded || pngAtt.LocalPath != pngPath {
+		t.Errorf("expected Downloaded status and LocalPath %q, got %v / %q", pngPath, pngAtt.Status, pngAtt.LocalPath)
+	}
+
+	pdfPath := filepath.Join(dir, "empty.pdf")
+	if err := os.WriteFile(pdfPath, nil, 0o600); err != nil {
+		t.Fatalf("failed to write empty pdf: %v", err)
+	}
+	pdfInfo, _ := os.Stat(pdfPath)
+	pdfAtt := BuildLocalMediaAttachment(pdfPath, pdfInfo)
+	if !strings.HasPrefix(pdfAtt.MimeType, "application/pdf") {
+		t.Errorf("expected fallback extension mime type 'application/pdf', got %q", pdfAtt.MimeType)
+	}
+
+	mp4Path := filepath.Join(dir, "clip.mp4")
+	if err := os.WriteFile(mp4Path, nil, 0o600); err != nil {
+		t.Fatalf("failed to write empty mp4: %v", err)
+	}
+	mp4Info, _ := os.Stat(mp4Path)
+	mp4Att := BuildLocalMediaAttachment(mp4Path, mp4Info)
+	if mp4Att.Type != types.MediaTypeVideo {
+		t.Errorf("expected MediaTypeVideo for mp4, got %v", mp4Att.Type)
+	}
+
+	mp3Path := filepath.Join(dir, "song.mp3")
+	if err := os.WriteFile(mp3Path, nil, 0o600); err != nil {
+		t.Fatalf("failed to write empty mp3: %v", err)
+	}
+	mp3Info, _ := os.Stat(mp3Path)
+	mp3Att := BuildLocalMediaAttachment(mp3Path, mp3Info)
+	if mp3Att.Type != types.MediaTypeAudio {
+		t.Errorf("expected MediaTypeAudio for mp3, got %v", mp3Att.Type)
 	}
 }

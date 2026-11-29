@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"mime"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -266,6 +269,62 @@ func DefaultMediaFileName(mType types.MediaType) string {
 		return "voice_message.ogg"
 	default:
 		return "document"
+	}
+}
+
+// DetectMimeType sniffs the content type from r (up to 512 bytes) and falls back
+// to the file extension when content sniffing is generic or the reader is empty.
+func DetectMimeType(r io.Reader, filePath string) string {
+	var n int
+	buf := make([]byte, 512)
+	if r != nil {
+		n, _ = io.ReadFull(r, buf)
+	}
+	extMime := mime.TypeByExtension(filepath.Ext(filePath))
+	if n == 0 && extMime != "" {
+		return extMime
+	}
+	detected := http.DetectContentType(buf[:n])
+	if (detected == "application/octet-stream" || detected == "") && extMime != "" {
+		return extMime
+	}
+	return detected
+}
+
+// DetectFileMimeType detects the MIME type of a local file on disk.
+func DetectFileMimeType(filePath string) string {
+	f, err := os.Open(filePath)
+	if err != nil {
+		if extMime := mime.TypeByExtension(filepath.Ext(filePath)); extMime != "" {
+			return extMime
+		}
+		return "application/octet-stream"
+	}
+	defer f.Close()
+	return DetectMimeType(f, filePath)
+}
+
+// BuildLocalMediaAttachment constructs an optimistic MediaAttachment for an outgoing local file.
+func BuildLocalMediaAttachment(filePath string, info os.FileInfo) *types.MediaAttachment {
+	mimeType := DetectFileMimeType(filePath)
+	mType := types.MediaTypeDocument
+	switch {
+	case strings.HasPrefix(mimeType, "video/"):
+		mType = types.MediaTypeVideo
+	case strings.HasPrefix(mimeType, "audio/"):
+		mType = types.MediaTypeAudio
+	}
+	var fileSize int64
+	if info != nil {
+		fileSize = info.Size()
+	}
+	return &types.MediaAttachment{
+		Type:      mType,
+		FileName:  filepath.Base(filePath),
+		FileSize:  fileSize,
+		MimeType:  mimeType,
+		Status:    types.MediaStatusDownloaded,
+		LocalPath: filePath,
 	}
 }
 

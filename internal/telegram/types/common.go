@@ -85,6 +85,7 @@ type FormattedMessage struct {
 	IsEdited             bool                    `json:"isEdited,omitempty"`
 	EditDate             *time.Time              `json:"editDate,omitempty"`
 	IsService            bool                    `json:"isService,omitempty"`
+	PendingRandID        int                     `json:"-"`
 }
 
 type MediaType string

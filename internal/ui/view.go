@@ -14,6 +14,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/kumneger0/cligram/internal/config"
 	"github.com/kumneger0/cligram/internal/telegram"
+	"github.com/kumneger0/cligram/internal/telegram/shared"
 	"github.com/kumneger0/cligram/internal/telegram/types"
 	overlay "github.com/rmhubbert/bubbletea-overlay"
 )
@@ -172,20 +173,20 @@ func sendMessage(m *Model) (Model, tea.Cmd) {
 	if m.ReplyTo != nil {
 		messageToReply = *m.ReplyTo
 	}
-	var isFile bool
-	if m.SelectedFile != "" {
-		isFile = true
-	}
+	isFile := m.SelectedFile != "" && m.SelectedFile != "uploading..."
 	if userMsg == "" && !isFile {
 		return *m, nil
 	}
-	var filepath string
+	var selectedFilePath string
+	var mediaAttachment *types.MediaAttachment
 	if isFile {
-		filepath = m.SelectedFile
-	}
-	if _, err := os.Stat(m.SelectedFile); os.IsNotExist(err) && isFile {
-		m.Input.SetValue("Invalid file path")
-		return *m, nil
+		selectedFilePath = m.SelectedFile
+		fileInfo, err := os.Stat(selectedFilePath)
+		if err != nil || fileInfo.IsDir() {
+			m.Input.SetValue("Invalid file path")
+			return *m, nil
+		}
+		mediaAttachment = shared.BuildLocalMediaAttachment(selectedFilePath, fileInfo)
 	}
 	var cmds []tea.Cmd
 	if m.EditMessage != nil {
@@ -215,25 +216,23 @@ func sendMessage(m *Model) (Model, tea.Cmd) {
 			IsReply:          m.IsReply && m.ReplyTo != nil,
 			ReplyToMessageID: replyToMessageID,
 			IsFile:           isFile,
-			FilePath:         filepath,
+			FilePath:         selectedFilePath,
 			TopMsgID:         topMsgID,
 		}))
 	if isFile {
 		m.SelectedFile = "uploading..."
 	}
-	content := userMsg
-	if isFile {
-		content = "This Message is not supported by this Telegram client."
-	}
 	cligramConfig := config.GetConfig()
 	newMessage := types.FormattedMessage{
 		ID:                   randID,
-		Sender:               "you",
+		PendingRandID:        randID,
+		Sender:               "You",
 		IsFromMe:             true,
-		Content:              content,
+		Content:              userMsg,
 		Media:                nil,
+		MediaAttachment:      mediaAttachment,
 		Date:                 time.Now(),
-		IsUnsupportedMessage: isFile,
+		IsUnsupportedMessage: false,
 		WebPage:              nil,
 		Document:             nil,
 		FromID:               nil,
