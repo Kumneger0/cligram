@@ -81,8 +81,8 @@ func TestConfigCorruptedFileFallback(t *testing.T) {
 	t.Setenv("HOME", tempHome)
 
 	configDir := filepath.Join(tempHome, ".cligram")
-	_ = os.MkdirAll(configDir, 0700)
-	_ = os.WriteFile(filepath.Join(configDir, "user.config.json"), []byte("{not valid json"), 0600)
+	_ = os.MkdirAll(configDir, 0o700)
+	_ = os.WriteFile(filepath.Join(configDir, "user.config.json"), []byte("{not valid json"), 0o600)
 
 	configMu.Lock()
 	loaded = false

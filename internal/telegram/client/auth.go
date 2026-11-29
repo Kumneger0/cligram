@@ -8,15 +8,12 @@ import (
 	"os"
 	"regexp"
 	"strings"
-
 	"syscall"
-
-	"golang.org/x/term"
 
 	"github.com/gotd/td/telegram/auth"
 	"github.com/gotd/td/tg"
-
 	"github.com/kumneger0/cligram/internal/telegram/types"
+	"golang.org/x/term"
 )
 
 var phoneNonDigitRe = regexp.MustCompile(`\D`)

@@ -532,7 +532,7 @@ func (m *Foreground) handleSearch(msg types.SearchUsersMsg, cmds *[]tea.Cmd) (te
 				UnreadCount:       v.UnreadCount,
 				ChannelOrUserType: channelOrUserType,
 			})
-			//TODO:list out channels too
+			// TODO:list out channels too
 		}
 		setTotalSearchResultUsers(msg, m)
 		cmd := m.searchResultCombined.SetItems(users)

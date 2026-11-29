@@ -63,7 +63,6 @@ func TestBridge_CreateCall(t *testing.T) {
 		DHP:        []byte{1, 2, 3},
 		DHRandom:   []byte{4, 5, 6},
 	})
-
 	if err != nil {
 		t.Fatalf("unexpected error from CreateCall: %v", err)
 	}

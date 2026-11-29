@@ -6,17 +6,15 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
-	"os/exec"
-
-	"github.com/gotd/td/telegram/downloader"
-
 	"github.com/gotd/td/telegram"
+	"github.com/gotd/td/telegram/downloader"
 	"github.com/gotd/td/tg"
 	"github.com/kumneger0/cligram/internal/telegram/types"
 )
@@ -85,7 +83,7 @@ func FormatMessage[T ChannelOrUser](msg *tg.Message, userOrChannel *T, allMessag
 		}
 	}
 
-	var content = msg.Message
+	content := msg.Message
 	if isUnsupportedMessage {
 		content = "This Message is not supported by this Telegram client."
 	}
@@ -393,7 +391,7 @@ func FormatGroupMessage(msg *tg.Message, groupID string, users []tg.UserClass, c
 		}
 	}
 
-	var content = msg.Message
+	content := msg.Message
 	if isUnsupportedMessage {
 		content = "This Message is not supported by this Telegram client."
 	}
@@ -795,7 +793,7 @@ func DownloadMessageMedia(ctx context.Context, client *tg.Client, peerID string,
 		}
 	}
 	mediaDir := filepath.Join(cacheDir, "cligram", "media")
-	if err := os.MkdirAll(mediaDir, 0755); err != nil {
+	if err := os.MkdirAll(mediaDir, 0o755); err != nil {
 		return "", err
 	}
 

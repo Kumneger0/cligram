@@ -28,6 +28,7 @@ func (d dummyModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	return d, nil
 }
+
 func (d dummyModel) View() string {
 	pad := func(s string) string {
 		if len(s) < 80 {

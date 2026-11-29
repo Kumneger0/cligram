@@ -19,19 +19,17 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	floodwait "github.com/gotd/contrib/middleware/floodwait"
+	"github.com/gotd/contrib/middleware/ratelimit"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/query"
 	"github.com/gotd/td/telegram/query/dialogs"
 	"github.com/gotd/td/telegram/uploader"
 	"github.com/gotd/td/tg"
-	"golang.org/x/time/rate"
-
 	configManager "github.com/kumneger0/cligram/internal/config"
 	"github.com/kumneger0/cligram/internal/telegram/shared"
 	"github.com/kumneger0/cligram/internal/telegram/types"
-
-	floodwait "github.com/gotd/contrib/middleware/floodwait"
-	"github.com/gotd/contrib/middleware/ratelimit"
+	"golang.org/x/time/rate"
 )
 
 type Client struct {
@@ -1484,6 +1482,7 @@ func convertToChannelInfo[T *tg.Channel | *tg.Chat](channel T) *types.ChannelInf
 	}
 	return nil
 }
+
 func parseReplyID(replyID string) *int {
 	if replyID == "" {
 		return nil
@@ -1493,6 +1492,7 @@ func parseReplyID(replyID string) *int {
 	}
 	return nil
 }
+
 func (c *Client) GetMe(ctx context.Context) (*types.UserInfo, error) {
 	userClass, err := c.GetAPI().UsersGetUsers(ctx, []tg.InputUserClass{&tg.InputUserSelf{}})
 	if err != nil || len(userClass) == 0 {
