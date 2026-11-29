@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"math/big"
 	mathRand "math/rand"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -306,54 +305,77 @@ func (c *Client) sendText(ctx context.Context, peer types.Peer, text string, rep
 			return types.SendMessageMsg{Err: types.NewSendMessageError(err), RandID: randID}
 		}
 
-		id := extractMessageID(updateClass)
-		return types.SendMessageMsg{Response: &types.SendMessageResponse{MessageID: id}, RandID: randID}
+		id, sentMsg := extractMessageDetails(updateClass, text)
+		return types.SendMessageMsg{Response: &types.SendMessageResponse{MessageID: id, Message: sentMsg}, RandID: randID}
 	}
 }
 
-func extractMessageID(updateClass tg.UpdatesClass) *int {
+func extractFromUpdateSlice(updates []tg.UpdateClass) (*int, *tg.Message) {
 	var id *int
+	var msg *tg.Message
+	for _, up := range updates {
+		switch x := up.(type) {
+		case *tg.UpdateMessageID:
+			i := x.ID
+			id = &i
+		case *tg.UpdateNewMessage:
+			if m, ok := x.Message.(*tg.Message); ok {
+				msg = m
+				if id == nil {
+					i := m.ID
+					id = &i
+				}
+			}
+		case *tg.UpdateNewChannelMessage:
+			if m, ok := x.Message.(*tg.Message); ok {
+				msg = m
+				if id == nil {
+					i := m.ID
+					id = &i
+				}
+			}
+		}
+	}
+	return id, msg
+}
+
+func extractMessageDetails(updateClass tg.UpdatesClass, sentText string) (*int, *tg.Message) {
+	if updateClass == nil {
+		return nil, nil
+	}
 	switch u := updateClass.(type) {
 	case *tg.Updates:
-		for _, up := range u.Updates {
-			switch x := up.(type) {
-			case *tg.UpdateMessageID:
-				i := x.ID
-				id = &i
-			case *tg.UpdateNewMessage:
-				if m, ok := x.Message.(*tg.Message); ok {
-					i := m.ID
-					id = &i
-				}
-			case *tg.UpdateNewChannelMessage:
-				if m, ok := x.Message.(*tg.Message); ok {
-					i := m.ID
-					id = &i
-				}
-			}
-		}
+		return extractFromUpdateSlice(u.Updates)
 	case *tg.UpdatesCombined:
-		for _, up := range u.Updates {
-			if x, ok := up.(*tg.UpdateMessageID); ok {
-				i := x.ID
-				id = &i
-			}
-		}
+		return extractFromUpdateSlice(u.Updates)
+	case *tg.UpdateShort:
+		return extractFromUpdateSlice([]tg.UpdateClass{u.Update})
 	case *tg.UpdateShortSentMessage:
 		i := u.ID
-		id = &i
+		var msg *tg.Message
+		if u.Media != nil {
+			msg = &tg.Message{
+				ID:       u.ID,
+				Out:      u.Out,
+				Date:     u.Date,
+				Message:  sentText,
+				Media:    u.Media,
+				Entities: u.Entities,
+			}
+		}
+		return &i, msg
 	case *tg.UpdateShortMessage:
 		i := u.ID
-		id = &i
+		return &i, nil
 	case *tg.UpdateShortChatMessage:
 		i := u.ID
-		id = &i
+		return &i, nil
 	case *tg.UpdatesTooLong:
 		slog.Debug("Unhandled UpdatesClass: UpdatesTooLong, no message ID extracted")
 	default:
 		slog.Debug("Unhandled UpdatesClass type", "type", u.TypeName())
 	}
-	return id
+	return nil, nil
 }
 
 func (c *Client) sendMedia(ctx context.Context, peer types.Peer, filePath string, caption string, replyTo *int, randID int, topMsgID *int) tea.Cmd {
@@ -363,43 +385,41 @@ func (c *Client) sendMedia(ctx context.Context, peer types.Peer, filePath string
 			return types.SendMessageMsg{Err: types.NewSendMessageError(err), RandID: randID}
 		}
 
-		messageID, err := c.sendMediaFile(ctx, filePath, caption, inputPeer, replyTo, topMsgID)
+		messageID, sentMsg, err := c.sendMediaFile(ctx, filePath, caption, inputPeer, replyTo, topMsgID)
 		if err != nil {
 			return types.SendMessageMsg{Err: types.NewSendMessageError(err), RandID: randID}
 		}
 
-		return types.SendMessageMsg{Response: &types.SendMessageResponse{MessageID: messageID}, RandID: randID}
+		return types.SendMessageMsg{Response: &types.SendMessageResponse{MessageID: messageID, Message: sentMsg}, RandID: randID}
 	}
 }
 
-func (c *Client) sendMediaFile(ctx context.Context, path string, caption string, peer tg.InputPeerClass, replyTo *int, topMsgID *int) (*int, error) {
+func (c *Client) sendMediaFile(ctx context.Context, path string, caption string, peer tg.InputPeerClass, replyTo *int, topMsgID *int) (*int, *tg.Message, error) {
 	fileInfo, err := os.Stat(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if fileInfo.IsDir() {
-		return nil, types.NewTelegramError(types.ErrorCodeInvalidFile, "file is a directory", nil)
+		return nil, nil, types.NewTelegramError(types.ErrorCodeInvalidFile, "file is a directory", nil)
 	}
 
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer file.Close()
 
 	upload := uploader.NewUpload(filepath.Base(path), file, fileInfo.Size())
 	fileUpload, err := uploader.NewUploader(c.GetAPI()).Upload(ctx, upload)
 	if err != nil {
-		return nil, types.NewTelegramError(types.ErrorCodeUploadFailed, "failed to upload file", err)
+		return nil, nil, types.NewTelegramError(types.ErrorCodeUploadFailed, "failed to upload file", err)
 	}
 
 	if _, err := file.Seek(0, 0); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	buffer := make([]byte, 512)
-	n, _ := file.Read(buffer)
-	mimeType := http.DetectContentType(buffer[:n])
+	mimeType := shared.DetectMimeType(file, path)
 
 	attributes := []tg.DocumentAttributeClass{
 		&tg.DocumentAttributeFilename{FileName: filepath.Base(path)},
@@ -429,10 +449,11 @@ func (c *Client) sendMediaFile(ctx context.Context, path string, caption string,
 		ReplyTo:  replyToClass,
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	return extractMessageID(sendMediaUpdateClass), nil
+	id, msg := extractMessageDetails(sendMediaUpdateClass, caption)
+	return id, msg, nil
 }
 
 func (c *Client) GetMessages(ctx context.Context, req types.GetMessagesRequest) tea.Cmd {

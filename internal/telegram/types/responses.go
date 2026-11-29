@@ -43,7 +43,8 @@ type CallUserResponse struct {
 }
 
 type SendMessageResponse struct {
-	MessageID *int `json:"messageId,omitempty"`
+	MessageID *int        `json:"messageId,omitempty"`
+	Message   *tg.Message `json:"-"`
 }
 
 type DeleteMessageResponse struct {
