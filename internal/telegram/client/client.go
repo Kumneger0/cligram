@@ -1899,9 +1899,11 @@ func (c *Client) JoinChannel(ctx context.Context, channelID, accessHash int64) t
 		callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 
-		res, err := c.GetAPI().ChannelsJoinChannel(callCtx, &tg.InputChannel{
-			ChannelID:  channelID,
-			AccessHash: accessHash,
+		res, err := c.GetAPI().ChannelsJoinChannel(callCtx, &tg.ChannelsJoinChannelRequest{
+			Channel: &tg.InputChannel{
+				ChannelID:  channelID,
+				AccessHash: accessHash,
+			},
 		})
 		if err != nil {
 			return types.JoinChannelMsg{
