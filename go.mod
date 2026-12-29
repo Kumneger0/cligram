@@ -15,13 +15,13 @@ require (
 	github.com/gofrs/flock v0.13.2
 	github.com/golangci/golangci-lint v1.59.1
 	github.com/gotd/contrib v0.26.0
-	github.com/gotd/td v0.179.0
+	github.com/gotd/td v0.180.0
 	github.com/gotesttools/gotestfmt/v2 v2.5.0
 	github.com/hashicorp/go-version v1.9.0
 	github.com/muesli/mango-cobra v1.3.0
 	github.com/muesli/reflow v0.3.0
 	github.com/muesli/roff v0.1.0
-	github.com/rmhubbert/bubbletea-overlay v0.6.14
+	github.com/rmhubbert/bubbletea-overlay v0.6.15
 	github.com/spf13/cobra v1.10.2
 	go.dalton.dog/bubbleup v1.4.0
 	golang.org/x/lint v0.0.0-20210508222113-6edffad5e616
