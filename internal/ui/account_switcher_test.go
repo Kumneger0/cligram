@@ -637,3 +637,74 @@ func TestAccountSwitcher_Manager_EscDoesNotExitModalWhenRevoked(t *testing.T) {
 		t.Errorf("expected RevokedAccount to be cleared after Esc, got '%s'", fgRes.RevokedAccount)
 	}
 }
+
+func TestAccountSwitcher_AuthWizardQRFlow(t *testing.T) {
+	origStart := telegram.StartAuthSessionHook
+	origQRStart := telegram.StartQRAuthHook
+	origQRWait := telegram.WaitQRScanHook
+	defer func() {
+		telegram.StartAuthSessionHook = origStart
+		telegram.StartQRAuthHook = origQRStart
+		telegram.WaitQRScanHook = origQRWait
+	}()
+
+	telegram.StartAuthSessionHook = func(accountDir string) (*telegram.AuthSession, error) {
+		return &telegram.AuthSession{AccountDir: accountDir}, nil
+	}
+	telegram.StartQRAuthHook = func(session *telegram.AuthSession) tea.Cmd {
+		return func() tea.Msg {
+			return types.AuthQRTokenMsg{RenderedQR: "[MOCK_QR_BLOCK]", URL: "tg://login?token=abc"}
+		}
+	}
+	telegram.WaitQRScanHook = func(session *telegram.AuthSession) tea.Cmd {
+		return func() tea.Msg {
+			return types.AuthQRTokenMsg{User: &types.UserInfo{FirstName: "Dana"}}
+		}
+	}
+
+	fg := &Foreground{
+		ModalMode:            ModalModeAccountSwitcher,
+		Accounts:             []types.AccountsOnDeviceInfo{{AccountName: "Alice", Path: "account1"}},
+		ActiveAccount:        "account1",
+		AccountSwitcherIndex: 1,
+		windowWidth:          80,
+	}
+
+	// Open wizard at Step 0
+	m, _ := fg.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	fg = m.(*Foreground)
+	if fg.AuthWizardStep != 0 {
+		t.Fatalf("expected step 0, got %d", fg.AuthWizardStep)
+	}
+
+	// Press Tab to switch to QR Code Login (Step 3)
+	m, cmd := fg.Update(tea.KeyMsg{Type: tea.KeyTab})
+	fg = m.(*Foreground)
+	if fg.AuthWizardStep != 3 {
+		t.Fatalf("expected step 3 (QR login), got %d", fg.AuthWizardStep)
+	}
+	if cmd == nil {
+		t.Fatalf("expected StartQRAuthCmd, got nil")
+	}
+
+	// Feed QR token rendered message -> displays QR and schedules WaitQRScanCmd
+	m, waitCmd := fg.Update(types.AuthQRTokenMsg{RenderedQR: "[MOCK_QR_BLOCK]", URL: "tg://login?token=abc"})
+	fg = m.(*Foreground)
+	if waitCmd == nil {
+		t.Fatalf("expected WaitQRScanCmd, got nil")
+	}
+	view := fg.View()
+	if !strings.Contains(view, "QR Code Login") || !strings.Contains(view, "[MOCK_QR_BLOCK]") {
+		t.Errorf("expected QR Code Login view with rendered QR, got:\n%s", view)
+	}
+
+	// Feed successful scan -> exits wizard and starts switching account
+	m, switchCmd := fg.Update(types.AuthQRTokenMsg{User: &types.UserInfo{FirstName: "Dana"}})
+	fg = m.(*Foreground)
+	if fg.InAuthWizard {
+		t.Errorf("expected InAuthWizard false after QR login")
+	}
+	if !fg.IsSwitchingAccount || switchCmd == nil {
+		t.Errorf("expected IsSwitchingAccount true and switchCmd non-nil")
+	}
+}

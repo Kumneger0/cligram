@@ -73,9 +73,39 @@ func (m *Foreground) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.authError = nil
 		m.authPhoneCodeHash = msg.PhoneCodeHash
+		m.authDeliveryMessage = msg.DeliveryMessage
 		m.AuthWizardStep = 1
 		m.authCodeInput.Focus()
 		return m, nil
+
+	case types.AuthQRTokenMsg:
+		if !m.InAuthWizard || m.AuthWizardStep != 3 {
+			return m, nil
+		}
+		if msg.Err != nil {
+			m.authLoading = false
+			m.authError = msg.Err
+			return m, nil
+		}
+		if msg.PasswordNeeded {
+			m.authLoading = false
+			m.authError = nil
+			m.AuthWizardStep = 2
+			m.authPasswordInput.Focus()
+			return m, nil
+		}
+		if msg.User != nil {
+			m.authLoading = false
+			m.authError = nil
+			m.InAuthWizard = false
+			m.IsSwitchingAccount = true
+			return m, tea.Batch(m.spinner.Tick, telegram.SwitchAccount(m.authNewAccountPath))
+		}
+		m.authError = nil
+		m.authQRRendered = msg.RenderedQR
+		m.authQRURL = msg.URL
+		m.authLoading = true
+		return m, tea.Batch(m.spinner.Tick, telegram.WaitQRScanCmd(m.authSession))
 
 	case types.AuthSignInMsg:
 		m.authLoading = false
@@ -655,6 +685,39 @@ func (m *Foreground) handleKeyPress(msg tea.KeyMsg, cmdsFromParent *[]tea.Cmd) (
 			return m, nil
 		}
 	case "tab":
+		if m.ModalMode == ModalModeAccountSwitcher && m.InAuthWizard {
+			if m.AuthWizardStep == 0 && !m.authLoading {
+				m.AuthWizardStep = 3
+				m.authError = nil
+				m.authQRRendered = ""
+				m.authQRURL = ""
+				m.authLoading = true
+				if m.authSession == nil {
+					session, err := telegram.StartAuthSession(m.authNewAccountPath)
+					if err != nil {
+						m.authLoading = false
+						m.authError = err
+						return m, nil
+					}
+					m.authSession = session
+				}
+				return m, tea.Batch(m.spinner.Tick, telegram.StartQRAuthCmd(m.authSession))
+			}
+			if m.AuthWizardStep == 3 {
+				if m.authSession != nil {
+					telegram.CancelAuthSession(m.authSession)
+					m.authSession = nil
+				}
+				m.AuthWizardStep = 0
+				m.authLoading = false
+				m.authError = nil
+				m.authQRRendered = ""
+				m.authQRURL = ""
+				m.authPhoneInput.Focus()
+				return m, nil
+			}
+			return m, nil
+		}
 		if m.ModalMode == ModalModeComments {
 			if m.commentsDiscussionChat != nil && !m.commentsDiscussionChat.IsLeft && !m.commentsDiscussionChat.IsMuted {
 				if m.focusedOn == SEARCH {
@@ -1463,6 +1526,9 @@ func (m *Foreground) startAuthWizard() {
 	m.AuthWizardStep = 0
 	m.authPhoneNumber = ""
 	m.authPhoneCodeHash = ""
+	m.authDeliveryMessage = ""
+	m.authQRRendered = ""
+	m.authQRURL = ""
 	m.authError = nil
 	m.authLoading = false
 	m.authNewAccountPath = telegram.GenerateDir()

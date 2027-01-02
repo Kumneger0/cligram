@@ -30,6 +30,7 @@ require (
 	golang.org/x/tools v0.54.0
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1
 	mvdan.cc/gofumpt v0.10.0
+	rsc.io/qr v0.2.0
 )
 
 require (
@@ -256,7 +257,6 @@ require (
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 	honnef.co/go/tools v0.4.7 // indirect
 	mvdan.cc/unparam v0.0.0-20240528143540-8a5130ca722f // indirect
-	rsc.io/qr v0.2.0 // indirect
 )
 
 tool golang.org/x/tools/cmd/deadcode
