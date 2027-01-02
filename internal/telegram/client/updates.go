@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gotd/td/telegram"
+	"github.com/gotd/td/telegram/auth/qrlogin"
 	"github.com/gotd/td/telegram/updates"
 	"github.com/gotd/td/tg"
 	"github.com/kumneger0/cligram/internal/telegram/shared"
@@ -390,9 +391,10 @@ func handleServiceMessage(sMsg *tg.MessageService, e tg.Entities, updateChannel 
 	}
 }
 
-func newUpdateHandler(updateChannel chan types.Notification) telegram.UpdateHandler {
+func newUpdateHandler(updateChannel chan types.Notification) (telegram.UpdateHandler, qrlogin.LoggedIn) {
 	SetGlobalUpdateChannel(updateChannel)
 	dispatcher := tg.NewUpdateDispatcher()
+	loggedIn := qrlogin.OnLoginToken(dispatcher)
 	dispatcher.OnNewChannelMessage(func(ctx context.Context, e tg.Entities, update *tg.UpdateNewChannelMessage) error {
 		switch msg := update.Message.(type) {
 		case *tg.MessageService:
@@ -724,9 +726,18 @@ func newUpdateHandler(updateChannel chan types.Notification) telegram.UpdateHand
 		return nil
 	})
 
-	return updates.New(updates.Config{
+	mgr := updates.New(updates.Config{
 		Handler: dispatcher,
 	})
+	handler := telegram.UpdateHandlerFunc(func(ctx context.Context, u tg.UpdatesClass) error {
+		if short, ok := u.(*tg.UpdateShort); ok {
+			if _, isLogin := short.Update.(*tg.UpdateLoginToken); isLogin {
+				return dispatcher.Handle(ctx, u)
+			}
+		}
+		return mgr.Handle(ctx, u)
+	})
+	return handler, loggedIn
 }
 
 // parseRTCServers converts Telegram PhoneConnectionClass to voip.RTCServer.

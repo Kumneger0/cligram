@@ -216,8 +216,17 @@ type AccountSwitchedMsg struct {
 }
 
 type AuthCodeSentMsg struct {
-	PhoneCodeHash string
-	Err           error
+	PhoneCodeHash   string
+	DeliveryMessage string
+	Err             error
+}
+
+type AuthQRTokenMsg struct {
+	RenderedQR     string
+	URL            string
+	PasswordNeeded bool
+	User           *UserInfo
+	Err            error
 }
 
 type AuthSignInMsg struct {

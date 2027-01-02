@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/gotd/td/telegram/auth"
 	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
 	"github.com/kumneger0/cligram/internal/telegram/client"
 	"github.com/kumneger0/cligram/internal/telegram/shared"
 	"github.com/kumneger0/cligram/internal/telegram/types"
@@ -29,6 +30,8 @@ var (
 	SendAuthCodeHook     func(session *AuthSession, phone string) tea.Cmd
 	SignInCodeHook       func(session *AuthSession, phone, code, phoneCodeHash string) tea.Cmd
 	AuthPasswordHook     func(session *AuthSession, password string) tea.Cmd
+	StartQRAuthHook      func(session *AuthSession) tea.Cmd
+	WaitQRScanHook       func(session *AuthSession) tea.Cmd
 )
 
 func StartAuthSession(accountDir string) (*AuthSession, error) {
@@ -106,17 +109,28 @@ func SendAuthCodeCmd(session *AuthSession, phone string) tea.Cmd {
 
 		sentCodeClass, err := session.Client.Client.Auth().SendCode(session.ctx, phone, auth.SendCodeOptions{})
 		if err != nil {
+			slog.Error("failed to send auth code in wizard", "error", err)
 			return types.AuthCodeSentMsg{Err: err}
 		}
 
 		authCode, ok := sentCodeClass.(*tg.AuthSentCode)
 		if !ok {
+			slog.Error("unexpected SendCode response type in wizard", "type", fmt.Sprintf("%T", sentCodeClass))
 			return types.AuthCodeSentMsg{Err: errors.New("unexpected response from Telegram while sending code")}
 		}
 
+		nextType, hasNext := authCode.GetNextType()
+		slog.Info("auth code sent in wizard",
+			"type", fmt.Sprintf("%T", authCode.Type),
+			"has_next_type", hasNext,
+			"next_type", fmt.Sprintf("%T", nextType),
+			"timeout", authCode.Timeout,
+		)
+
 		return types.AuthCodeSentMsg{
-			PhoneCodeHash: authCode.PhoneCodeHash,
-			Err:           nil,
+			PhoneCodeHash:   authCode.PhoneCodeHash,
+			DeliveryMessage: client.FormatSentCodeMessage(authCode),
+			Err:             nil,
 		}
 	}
 }
@@ -198,4 +212,96 @@ func AuthPasswordCmd(session *AuthSession, password string) tea.Cmd {
 
 		return types.AuthPasswordMsg{Err: errors.New("password authentication failed")}
 	}
+}
+
+func StartQRAuthCmd(session *AuthSession) tea.Cmd {
+	if StartQRAuthHook != nil {
+		return StartQRAuthHook(session)
+	}
+
+	return func() tea.Msg {
+		if session == nil || session.Client == nil {
+			return types.AuthQRTokenMsg{Err: errors.New("invalid auth session")}
+		}
+		return exportQRToken(session)
+	}
+}
+
+func WaitQRScanCmd(session *AuthSession) tea.Cmd {
+	if WaitQRScanHook != nil {
+		return WaitQRScanHook(session)
+	}
+
+	return func() tea.Msg {
+		if session == nil || session.Client == nil {
+			return types.AuthQRTokenMsg{Err: errors.New("invalid auth session")}
+		}
+
+		loggedIn := session.Client.LoginToken()
+		if loggedIn == nil {
+			loggedIn = make(chan struct{})
+		}
+
+		select {
+		case <-session.ctx.Done():
+			return types.AuthQRTokenMsg{Err: session.ctx.Err()}
+		case <-loggedIn:
+			return importQRToken(session)
+		case <-time.After(25 * time.Second):
+			return exportQRToken(session)
+		}
+	}
+}
+
+func exportQRToken(session *AuthSession) types.AuthQRTokenMsg {
+	res, err := session.Client.Client.QR().ExportResult(session.ctx)
+	if err != nil {
+		if tgerr.Is(err, "SESSION_PASSWORD_NEEDED") {
+			return types.AuthQRTokenMsg{PasswordNeeded: true}
+		}
+		slog.Error("failed to export QR login token", "error", err)
+		return types.AuthQRTokenMsg{Err: err}
+	}
+
+	if res.Authorization != nil {
+		return finalizeQRAuth(session)
+	}
+	if res.MigrateTo != nil {
+		return importQRToken(session)
+	}
+
+	rendered, err := client.RenderQRCode(res.Token.URL())
+	if err != nil {
+		return types.AuthQRTokenMsg{Err: err}
+	}
+	return types.AuthQRTokenMsg{
+		RenderedQR: rendered,
+		URL:        res.Token.URL(),
+	}
+}
+
+func importQRToken(session *AuthSession) types.AuthQRTokenMsg {
+	_, err := session.Client.Client.QR().Import(session.ctx)
+	if err != nil {
+		if tgerr.Is(err, "SESSION_PASSWORD_NEEDED") {
+			return types.AuthQRTokenMsg{PasswordNeeded: true}
+		}
+		slog.Error("failed to import QR login token", "error", err)
+		return types.AuthQRTokenMsg{Err: err}
+	}
+	return finalizeQRAuth(session)
+}
+
+func finalizeQRAuth(session *AuthSession) types.AuthQRTokenMsg {
+	self, err := session.Client.Client.Self(session.ctx)
+	var userInfo *types.UserInfo
+	if err == nil && self != nil {
+		userInfo = shared.ConvertTGUserToUserInfo(self)
+		_ = SaveAccountMetadata(session.AccountDir, types.AccountsOnDeviceInfo{
+			AccountName: self.FirstName,
+			PhoneNumber: self.Phone,
+			Path:        session.AccountDir,
+		})
+	}
+	return types.AuthQRTokenMsg{User: userInfo}
 }

@@ -462,12 +462,15 @@ type Foreground struct {
 	RevokedAccount       string
 	accountError         error
 	InAuthWizard         bool
-	AuthWizardStep       int // 0: Phone, 1: Code, 2: 2FA Password
+	AuthWizardStep       int // 0: Phone, 1: Code, 2: 2FA Password, 3: QR Code
 	authPhoneInput       textinput.Model
 	authCodeInput        textinput.Model
 	authPasswordInput    textinput.Model
 	authPhoneNumber      string
 	authPhoneCodeHash    string
+	authDeliveryMessage  string
+	authQRRendered       string
+	authQRURL            string
 	authNewAccountPath   string
 	authSession          *telegram.AuthSession
 	authLoading          bool
@@ -1607,7 +1610,11 @@ func renderAccountSwitcherModal(f *Foreground, foreStyle lipgloss.Style) string 
 				Render(f.authPhoneInput.View())
 		case 1:
 			stepHeader = lipgloss.NewStyle().Foreground(DefaultTheme.AccentColor).Bold(true).Render("Step 2/3: Login Code")
-			promptText = fmt.Sprintf("Enter the verification code sent to your Telegram app for %s:", f.authPhoneNumber)
+			if f.authDeliveryMessage != "" {
+				promptText = f.authDeliveryMessage
+			} else {
+				promptText = fmt.Sprintf("Enter the verification code sent to your Telegram app for %s:", f.authPhoneNumber)
+			}
 			f.authCodeInput.Width = contentWidth - 4
 			inputView = lipgloss.NewStyle().
 				Width(contentWidth).
@@ -1623,12 +1630,21 @@ func renderAccountSwitcherModal(f *Foreground, foreStyle lipgloss.Style) string 
 				Background(DefaultTheme.InputBg).
 				Padding(0, 1).
 				Render(f.authPasswordInput.View())
+		case 3:
+			stepHeader = lipgloss.NewStyle().Foreground(DefaultTheme.AccentColor).Bold(true).Render("QR Code Login")
+			promptText = "Scan in Telegram on your phone: Settings → Devices → Link Desktop Device"
+			if f.authQRRendered != "" {
+				inputView = f.authQRRendered
+			}
 		}
 
 		promptStyled := lipgloss.NewStyle().Foreground(DefaultTheme.PrimaryText).Render(promptText)
 
 		var elements []string
-		elements = append(elements, title, divider, stepHeader, promptStyled, "", inputView)
+		elements = append(elements, title, divider, stepHeader, promptStyled)
+		if inputView != "" {
+			elements = append(elements, "", inputView)
+		}
 
 		if f.authLoading {
 			loadingText := fmt.Sprintf("%s Please wait...", spinView)
@@ -1639,6 +1655,12 @@ func renderAccountSwitcherModal(f *Foreground, foreStyle lipgloss.Style) string 
 				loadingText = fmt.Sprintf("%s Verifying code and logging in...", spinView)
 			case 2:
 				loadingText = fmt.Sprintf("%s Authenticating with 2FA password...", spinView)
+			case 3:
+				if f.authQRRendered == "" {
+					loadingText = fmt.Sprintf("%s Generating QR code...", spinView)
+				} else {
+					loadingText = fmt.Sprintf("%s Waiting for scan...", spinView)
+				}
 			}
 			status := lipgloss.NewStyle().Foreground(DefaultTheme.AccentColor).Bold(true).Render(loadingText)
 			elements = append(elements, "", status)
@@ -1650,9 +1672,16 @@ func renderAccountSwitcherModal(f *Foreground, foreStyle lipgloss.Style) string 
 		footerDivider := lipgloss.NewStyle().
 			Foreground(DefaultTheme.BorderColor).
 			Render(strings.Repeat("─", contentWidth))
+		hints := "[Enter] Submit    [Esc] Back to Accounts"
+		switch f.AuthWizardStep {
+		case 0:
+			hints = "[Enter] Submit    [Tab] QR Login    [Esc] Back"
+		case 3:
+			hints = "[Tab] Phone Login    [Esc] Back to Accounts"
+		}
 		footerHints := lipgloss.NewStyle().
 			Foreground(DefaultTheme.SecondaryText).
-			Render("[Enter] Submit    [Esc] Back to Accounts")
+			Render(hints)
 
 		elements = append(elements, "", footerDivider, footerHints)
 

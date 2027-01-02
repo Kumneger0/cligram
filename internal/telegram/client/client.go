@@ -21,6 +21,7 @@ import (
 	floodwait "github.com/gotd/contrib/middleware/floodwait"
 	"github.com/gotd/contrib/middleware/ratelimit"
 	"github.com/gotd/td/telegram"
+	"github.com/gotd/td/telegram/auth/qrlogin"
 	"github.com/gotd/td/telegram/query"
 	"github.com/gotd/td/telegram/query/dialogs"
 	"github.com/gotd/td/telegram/uploader"
@@ -35,6 +36,7 @@ type Client struct {
 	*telegram.Client
 	ctx                   context.Context
 	updateChannel         chan types.Notification
+	loginToken            qrlogin.LoggedIn
 	accountNotifySettings *types.AccountNotifySettings
 	accountNotifyMu       sync.RWMutex
 	account               string
@@ -45,6 +47,13 @@ func (c *Client) AccountName() string {
 		return ""
 	}
 	return c.account
+}
+
+func (c *Client) LoginToken() qrlogin.LoggedIn {
+	if c == nil {
+		return nil
+	}
+	return c.loginToken
 }
 
 func (c *Client) GetAccountNotifySettings() *types.AccountNotifySettings {
@@ -82,10 +91,14 @@ func NewClient(ctx context.Context, config Config, account string) (*Client, err
 	}
 
 	var updateHandler telegram.UpdateHandler
-	noUpdates := true
+	var loginToken qrlogin.LoggedIn
+	noUpdates := false
 	if config.UpdateChannel != nil {
-		updateHandler = newUpdateHandler(config.UpdateChannel)
-		noUpdates = false
+		updateHandler, loginToken = newUpdateHandler(config.UpdateChannel)
+	} else {
+		dispatcher := tg.NewUpdateDispatcher()
+		loginToken = qrlogin.OnLoginToken(dispatcher)
+		updateHandler = dispatcher
 	}
 
 	waiter := floodwait.NewSimpleWaiter()
@@ -95,6 +108,8 @@ func NewClient(ctx context.Context, config Config, account string) (*Client, err
 			waiter,
 			ratelimit.New(rate.Every(time.Millisecond*200), 3),
 		},
+		Device:         telegram.DeviceTDesktopWindows(),
+		Resolver:       telegram.TDesktopResolver(),
 		SessionStorage: sessionStorage,
 		UpdateHandler:  updateHandler,
 		NoUpdates:      noUpdates,
@@ -109,6 +124,7 @@ func NewClient(ctx context.Context, config Config, account string) (*Client, err
 		Client:        Cligram,
 		ctx:           ctx,
 		updateChannel: config.UpdateChannel,
+		loginToken:    loginToken,
 		account:       account,
 	}, nil
 }
